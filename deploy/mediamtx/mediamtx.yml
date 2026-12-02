@@ -4,7 +4,8 @@
 logLevel: info
 logDestinations: [stdout]
 readTimeout: 10s
-writeTimeout: 10s
+# A finished recording is assembled before the first byte, so this covers that wait.
+writeTimeout: 120s
 writeQueueSize: 512
 
 authMethod: http
@@ -21,7 +22,11 @@ apiEncryption: false
 
 metrics: false
 pprof: false
-playback: false
+playback: true
+playbackAddress: 127.0.0.1:__SITU_PLAYBACK_PORT__
+playbackEncryption: false
+playbackAllowOrigins: []
+playbackTrustedProxies: []
 
 rtsp: false
 srt: false
@@ -62,7 +67,7 @@ pathDefaults:
   recordFormat: fmp4
   recordPartDuration: 1s
   recordSegmentDuration: 1h
-  recordDeleteAfter: 0s
+  recordDeleteAfter: 30d
   overridePublisher: false
 
 # The API path is 16 random bytes, lowercase hex (32 characters). A name that

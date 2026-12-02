@@ -11,6 +11,8 @@ source "${SCRIPT_DIR}/../lib/ports.sh"
 source "${SCRIPT_DIR}/../lib/nginx.sh"
 situ_load_ports
 situ_apply_domain
+# The server copy of ports.env is not overwritten. This port stays on localhost.
+SITU_PLAYBACK_PORT="${SITU_PLAYBACK_PORT:-19996}"
 require_root
 
 # A reinstall may find these ports already held by situ-mediamtx. Another process still stops the script.
@@ -19,7 +21,7 @@ if systemctl is-active --quiet situ-mediamtx.service; then
   ours=$(systemctl show -p MainPID --value situ-mediamtx.service 2>/dev/null || true)
 fi
 reinstall=0
-for port in "$SITU_RTMPS_PORT" "$SITU_HLS_PORT" "$SITU_MTX_API_PORT"; do
+for port in "$SITU_RTMPS_PORT" "$SITU_HLS_PORT" "$SITU_MTX_API_PORT" "$SITU_PLAYBACK_PORT"; do
   if ! situ_port_listening "$port"; then
     continue
   fi
@@ -108,6 +110,7 @@ sed \
   -e "s|__SITU_HLS_PORT__|${SITU_HLS_PORT}|g" \
   -e "s|__SITU_MTX_API_PORT__|${SITU_MTX_API_PORT}|g" \
   -e "s|__SITU_RTMPS_PORT__|${SITU_RTMPS_PORT}|g" \
+  -e "s|__SITU_PLAYBACK_PORT__|${SITU_PLAYBACK_PORT}|g" \
   "${SCRIPT_DIR}/mediamtx.yml" > "${work}/mediamtx.yml"
 if grep -E '__SITU_|__LIVE_|__HLS_' "${work}/mediamtx.yml" >/dev/null; then
   die "El YAML de MediaMTX quedó con marcadores. No toqué el servicio en marcha."
@@ -117,6 +120,7 @@ install -m 755 "${SCRIPT_DIR}/poc-auth.py" /opt/situ/bin/situ-live-auth.py
 install -m 755 "${SCRIPT_DIR}/reload-certs.sh" /opt/situ/bin/mediamtx-reload-certs.sh
 install -m 644 "${SCRIPT_DIR}/situ-mediamtx.service" /etc/systemd/system/situ-mediamtx.service
 install -m 644 "${SCRIPT_DIR}/situ-live-auth.service" /etc/systemd/system/situ-live-auth.service
+systemctl daemon-reload
 
 install -d /etc/letsencrypt/renewal-hooks/deploy
 cat > /etc/letsencrypt/renewal-hooks/deploy/situ-reload.sh <<'EOF'
@@ -200,5 +204,5 @@ if [[ "$ready" -ne 1 ]]; then
   systemctl restart situ-mediamtx.service || true
   die "MediaMTX ${VERSION} no arrancó. El servicio que ya estaba quedó restaurado."
 fi
-log "MediaMTX ${VERSION} escucha RTMPS en ${SITU_RTMPS_PORT}. HLS queda en 127.0.0.1:${SITU_HLS_PORT} y la API de control en 127.0.0.1:${SITU_MTX_API_PORT}."
+log "MediaMTX ${VERSION} escucha RTMPS en ${SITU_RTMPS_PORT}. HLS queda en 127.0.0.1:${SITU_HLS_PORT}, la reproducción en 127.0.0.1:${SITU_PLAYBACK_PORT} y la API de control en 127.0.0.1:${SITU_MTX_API_PORT}."
 log "Si el firewall bloquea ${SITU_RTMPS_PORT}/tcp, ábrelo tú. Este script no toca ufw."

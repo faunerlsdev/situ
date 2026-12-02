@@ -41,6 +41,7 @@ test('ports.env keeps the shared server defaults', () => {
     'SITU_RTMPS_PORT=1936',
     'SITU_HLS_PORT=18890',
     'SITU_MTX_API_PORT=19998',
+    'SITU_PLAYBACK_PORT=19996',
     'SITU_LIVE_AUTH_PORT=5099',
     'SITU_POSTGRES_HOST=/var/run/postgresql',
     'SITU_POSTGRES_PORT=',

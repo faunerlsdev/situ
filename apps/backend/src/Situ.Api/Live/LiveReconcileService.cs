@@ -4,7 +4,7 @@ using Situ.Application.Features.Live;
 
 namespace Situ.Api.Live;
 
-/// <summary>Polls the local MediaMTX control API. Recording deletion stays a later job.</summary>
+/// <summary>Polls the local MediaMTX control API and drops wall recordings once their 30 days are over. MediaMTX deletes the files.</summary>
 public sealed class LiveReconcileService(IServiceScopeFactory scopes, ILogger<LiveReconcileService> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)

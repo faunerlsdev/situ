@@ -126,7 +126,7 @@ public static class SystemSettingKeys
 
     public static readonly IReadOnlyDictionary<string, string> Defaults = new Dictionary<string, string>
     {
-        [LiveRecordingRetentionDays] = "60",
+        [LiveRecordingRetentionDays] = "30",
         [LiveInternalCopyRetentionDays] = "7",
         [ReportRetentionDays] = "365",
         [AnonymousDisplayName] = "Situero anónimo",

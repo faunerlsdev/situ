@@ -499,7 +499,7 @@ namespace Situ.Infrastructure.Persistence.Migrations
                             CreatedAt = new DateTimeOffset(new DateTime(2026, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), new TimeSpan(0, 0, 0, 0, 0)),
                             Description = "Días que se conserva la grabación pública de un vivo.",
                             Key = "live.recording_retention_days",
-                            Value = "60"
+                            Value = "30"
                         },
                         new
                         {

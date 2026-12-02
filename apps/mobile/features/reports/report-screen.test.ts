@@ -12,6 +12,7 @@ describe('report screen', () => {
     expect(form).toContain('accessibilityLabel="Video"');
     expect(form).toContain('Abrir la cámara');
     expect(form).toContain('Elegir de la galería');
+    expect(form).toContain('presentationStyle="overFullScreen"');
     expect(form).toContain('Zona aproximada');
     expect(form).toContain('height: 420');
     expect(form).not.toContain('draggable');

@@ -531,6 +531,10 @@ export function isVisibleLive(stream: { status?: string }): boolean {
   return stream.status === undefined || stream.status === 'Live';
 }
 
+export function isReplay(stream: { status?: string }): boolean {
+  return stream.status === 'Ended' || stream.status === 'Cut';
+}
+
 export function visibleLiveCount(streams: readonly { status?: string }[]): number {
   return streams.filter((item) => isVisibleLive(item)).length;
 }

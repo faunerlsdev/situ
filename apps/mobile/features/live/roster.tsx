@@ -5,7 +5,7 @@ import { AppState } from 'react-native';
 
 import { api } from '@/lib/api';
 
-import { isVisibleLive, ROSTER_DEBOUNCE_MS, ROSTER_POLL_MS, shouldPollLiveRoster, type LiveNotice } from './logic';
+import { isReplay, isVisibleLive, ROSTER_DEBOUNCE_MS, ROSTER_POLL_MS, shouldPollLiveRoster, type LiveNotice } from './logic';
 
 export const LIVE_ROSTER_KEY = ['live', 'list'] as const;
 
@@ -84,9 +84,12 @@ export function useLiveRoster() {
     () => client.getQueryState<LiveList>(LIVE_ROSTER_KEY),
     () => client.getQueryState<LiveList>(LIVE_ROSTER_KEY),
   );
-  const streams = (state?.data?.streams ?? []).filter((item) => isVisibleLive(item));
+  const all = state?.data?.streams ?? [];
+  const streams = all.filter((item) => isVisibleLive(item));
+  const replays = all.filter((item) => isReplay(item));
   return {
     streams,
+    replays,
     count: streams.length,
     isPending: state?.status !== 'success' && state?.status !== 'error',
     isError: state?.status === 'error',

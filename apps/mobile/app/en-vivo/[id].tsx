@@ -6,11 +6,12 @@ import { SymbolView } from 'expo-symbols';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ComplaintSheet } from '@/features/interaction/complaint-sheet';
 import { liveDebug } from '@/features/live/debug';
+import { downloadReplay } from '@/features/live/replay-file';
 import { hlsProbeTargets, PLAYBACK_STALL_MS, PLAYBACK_START_MS, playbackEnd, playerFailureCopy, playerStatusCopy, readPlayerError, renewalDelayMs, watchCopy, watchFailure, type WatchPhase } from '@/features/live/logic';
 import { LiveActionRow, LiveCommentList, LiveTopBar, liveLikeCount, useKeyboardInset } from '@/features/live/overlay';
 import { subscribeLiveNotice } from '@/features/live/roster';
@@ -21,11 +22,14 @@ export default function WatchLiveScreen() {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardInset();
   const router = useRouter();
-  const params = useLocalSearchParams<{ id: string }>();
+  const params = useLocalSearchParams<{ id: string; replay?: string }>();
   const id = Array.isArray(params.id) ? params.id[0] ?? '' : params.id ?? '';
+  const openedAsReplay = (Array.isArray(params.replay) ? params.replay[0] : params.replay) === '1';
   const [phase, setPhase] = useState<WatchPhase>('loading');
   const [playerNote, setPlayerNote] = useState<string | null>(null);
   const [source, setSource] = useState<string | null>(null);
+  const [replay, setReplay] = useState(openedAsReplay);
+  const [progress, setProgress] = useState<number | null>(null);
   const [complaint, setComplaint] = useState(false);
   const [pending, setPending] = useState(false);
   const [comment, setComment] = useState('');
@@ -33,13 +37,13 @@ export default function WatchLiveScreen() {
   const queryClient = useQueryClient();
   const room = useQuery({
     queryKey: ['live-room', id],
-    enabled: id.length > 0 && (phase === 'playing' || phase === 'ended'),
+    enabled: id.length > 0 && (phase === 'playing' || phase === 'ended' || replay),
     queryFn: () => api.liveRoom(id),
-    refetchInterval: phase === 'playing' ? 3000 : false,
+    refetchInterval: phase === 'playing' || replay ? 3000 : false,
   });
   const detail = useQuery({
     queryKey: ['live', 'detail', id],
-    enabled: id.length > 0 && phase === 'playing',
+    enabled: id.length > 0 && phase === 'playing' && !replay,
     queryFn: () => api.live(id),
     refetchInterval: 3000,
   });
@@ -51,6 +55,7 @@ export default function WatchLiveScreen() {
   const lastMovedAt = useRef(Date.now());
   const releaseRef = useRef<(next: 'ended' | 'timeout') => void>(() => undefined);
   const confirmRef = useRef<(cue: 'stall' | 'start' | 'error') => void>(() => undefined);
+  const replayRef = useRef(openedAsReplay);
   const player = useVideoPlayer(null, () => undefined);
   const seenId = useRef(id);
   phaseRef.current = phase;
@@ -63,6 +68,9 @@ export default function WatchLiveScreen() {
     setPhase('loading');
     setPlayerNote(null);
     setSource(null);
+    setProgress(null);
+    replayRef.current = openedAsReplay;
+    setReplay(openedAsReplay);
   }
 
   function release(next: 'ended' | 'timeout') {
@@ -126,9 +134,11 @@ export default function WatchLiveScreen() {
     player.pause();
     player.replace(null);
     let stopped = false;
+    const download = new AbortController();
     void load(false);
     return () => {
       stopped = true;
+      download.abort();
     };
 
     async function load(renewing: boolean) {
@@ -150,7 +160,22 @@ export default function WatchLiveScreen() {
           return;
         }
         expiresAt.current = Date.parse(watch.expiresAt);
-        setPlayerNote(playerStatusCopy('loading'));
+        const recorded = watch.replay === true || watch.url.includes('/replay/');
+        replayRef.current = recorded;
+        setReplay(recorded);
+        setPlayerNote(recorded ? 'Cargando la grabación…' : playerStatusCopy('loading'));
+        if (recorded) {
+          const local = await downloadReplay(watch.url, id, download.signal, (percent) => {
+            if (!stopped) {
+              setProgress(percent);
+            }
+          });
+          if (stopped || finished.current) {
+            return;
+          }
+          setSource(local);
+          return;
+        }
         setSource(watch.url);
         if (__DEV__) {
           void probePlaylist(watch.url);
@@ -182,6 +207,9 @@ export default function WatchLiveScreen() {
 
   useEffect(() => {
     return subscribeLiveNotice((notice) => {
+      if (replayRef.current) {
+        return;
+      }
       if (notice.id === id && notice.change === 'ended') {
         releaseRef.current('ended');
       }
@@ -189,15 +217,15 @@ export default function WatchLiveScreen() {
   }, [id]);
 
   useEffect(() => {
-    if (phase !== 'loading') {
+    if (phase !== 'loading' || replay) {
       return;
     }
     const timer = setTimeout(() => confirmRef.current('start'), PLAYBACK_START_MS);
     return () => clearTimeout(timer);
-  }, [phase, id]);
+  }, [phase, id, replay]);
 
   useEffect(() => {
-    if (phase === 'ended' || phase === 'timeout' || phase === 'forbidden' || phase === 'full') {
+    if (replay || phase === 'ended' || phase === 'timeout' || phase === 'forbidden' || phase === 'full') {
       return;
     }
     const timer = setInterval(() => {
@@ -217,7 +245,7 @@ export default function WatchLiveScreen() {
       confirmRef.current('stall');
     }, 1000);
     return () => clearInterval(timer);
-  }, [phase, player]);
+  }, [phase, player, replay]);
 
   useEffect(() => {
     const subscription = player.addListener('statusChange', ({ status, oldStatus, error }) => {
@@ -234,12 +262,17 @@ export default function WatchLiveScreen() {
       });
       if (status === 'error') {
         setPlayerNote(playerFailureCopy(failure));
-        confirmRef.current('error');
+        if (!replayRef.current) {
+          confirmRef.current('error');
+        }
         return;
       }
       if (status === 'readyToPlay') {
         setPlayerNote(null);
         setPhase('playing');
+        return;
+      }
+      if (replayRef.current) {
         return;
       }
       setPlayerNote(playerStatusCopy(status));
@@ -261,7 +294,7 @@ export default function WatchLiveScreen() {
   }, [phase, player]);
 
   useEffect(() => {
-    if (phase !== 'playing') {
+    if (phase !== 'playing' || replay) {
       return;
     }
     let stopped = false;
@@ -306,7 +339,7 @@ export default function WatchLiveScreen() {
         player.replace(null);
       }
     }
-  }, [id, phase, player, source]);
+  }, [id, phase, player, source, replay]);
 
   async function report(reason: ComplaintReasonCode, details: string) {
     setPending(true);
@@ -350,16 +383,16 @@ export default function WatchLiveScreen() {
 
   return (
     <View style={styles.screen}>
-      <VideoView style={styles.video} player={player} nativeControls={false} contentFit="cover" allowsPictureInPicture={false} />
+      <VideoView style={styles.video} player={player} nativeControls={replay} contentFit={replay ? 'contain' : 'cover'} allowsPictureInPicture={false} />
       <View style={[styles.overlay, { paddingTop: insets.top + 8, paddingBottom: bottom }]} pointerEvents="box-none">
-        <LiveTopBar title={title} viewers={viewers} onBack={() => router.back()} />
+        <LiveTopBar title={title} viewers={replay ? null : viewers} onBack={() => router.back()} />
         {room.data?.visibility === 'Friends' ? <Text style={styles.note}>Solo la ven tus amigos.</Text> : null}
         <View style={styles.middle} pointerEvents="none">
-          {phase !== 'playing' || playerNote ? <Text style={styles.status}>{playerNote ?? watchCopy(phase)}</Text> : null}
+          {phase === 'loading' ? null : phase !== 'playing' || playerNote ? <Text style={styles.status}>{playerNote ?? watchCopy(phase)}</Text> : null}
         </View>
         <LiveCommentList comments={room.data?.comments ?? []} />
         <View style={styles.dock}>
-          {phase === 'playing' ? (
+          {phase === 'playing' || replay ? (
             <View style={styles.composer}>
               <TextInput
                 accessibilityLabel="Comentario"
@@ -380,7 +413,7 @@ export default function WatchLiveScreen() {
               </Pressable>
             </View>
           ) : <View style={styles.composer} />}
-          {phase === 'playing' || phase === 'offline' || phase === 'ended' ? (
+          {phase === 'playing' || replay || phase === 'offline' || phase === 'ended' ? (
             <LiveActionRow
               liked={liked}
               likes={likes}
@@ -391,6 +424,12 @@ export default function WatchLiveScreen() {
           ) : null}
         </View>
       </View>
+      {phase === 'loading' ? (
+        <View style={styles.loading} pointerEvents="none" accessibilityLabel={progress != null ? `Cargando ${progress}%` : 'Cargando'}>
+          <ActivityIndicator size="large" color="#FFFFFF" />
+          <Text style={styles.loadingLabel}>{progress != null ? `Cargando ${progress}%` : 'Cargando'}</Text>
+        </View>
+      ) : null}
       <ComplaintSheet
         visible={complaint}
         pending={pending}
@@ -427,6 +466,8 @@ async function probePlaylist(url: string, depth = 2): Promise<void> {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: '#000000' },
   video: { ...StyleSheet.absoluteFill },
+  loading: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  loadingLabel: { color: '#FFFFFF', fontFamily: theme.fontFamily.sans, fontSize: 15 },
   overlay: { flex: 1, justifyContent: 'flex-end', gap: 10 },
   middle: { flex: 1, flexShrink: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, gap: 6 },
   status: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 16, lineHeight: 22, textAlign: 'center' },

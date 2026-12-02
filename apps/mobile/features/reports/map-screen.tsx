@@ -49,15 +49,15 @@ import type { Region } from 'react-native-maps';
 import { CategoryMark } from '@/features/reports/category-mark';
 import { PhotoViewer } from '@/features/reports/photo-viewer';
 import { SituRadial } from '@/features/reports/situ-radial';
-import { LiveMark } from '@/features/live/live-mark';
+import { LiveVideoPin, ReplayReportPin } from '@/features/live/live-video-pin';
 import { locatedStreams } from '@/features/live/logic';
+import { ReplayPreview } from '@/features/live/replay-poster';
 import { refreshLiveRoster, useLiveRoster } from '@/features/live/roster';
 import { beginPublicLive } from '@/features/live/start-public';
 import { blockContent } from '@/features/interaction/block-content';
 import { ComplaintSheet } from '@/features/interaction/complaint-sheet';
 import type { ComplaintTarget } from '@/features/interaction/complaint-sheet';
 import { responseCommitment } from '@/features/interaction/support-copy';
-import { ReactionBar } from '@/features/interaction/reaction-bar';
 import { api } from '@/lib/api';
 import { supportFallbackUrl } from '@/lib/store-links';
 import { theme } from '@/theme/theme';
@@ -73,6 +73,9 @@ import { useMe } from './use-me';
 import { useReportCatalog } from './use-catalog';
 
 const closeIcon = { ios: 'xmark', android: 'close', web: 'close' } as const;
+const clockIcon = { ios: 'clock', android: 'schedule', web: 'schedule' } as const;
+const likeIcon = { ios: 'hand.thumbsup', android: 'thumb_up', web: 'thumb_up' } as const;
+const likeOnIcon = { ios: 'hand.thumbsup.fill', android: 'thumb_up', web: 'thumb_up' } as const;
 const commentIcon = { ios: 'bubble.left', android: 'chat', web: 'chat' } as const;
 const shareIcon = { ios: 'square.and.arrow.up', android: 'share', web: 'share' } as const;
 const flagIcon = { ios: 'flag', android: 'flag', web: 'flag' } as const;
@@ -112,9 +115,12 @@ export function MapScreen() {
   userRef.current = user;
   const [gate, setGate] = useState<'checking' | 'explain' | 'ready'>('checking');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedReplayId, setSelectedReplayId] = useState<string | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
   const lives = useLiveRoster();
   const livePoints = locatedStreams(lives.streams);
+  const replayPoints = locatedStreams(lives.replays);
+  const selectedReplay = replayPoints.find((item) => item.id === selectedReplayId) ?? null;
   const [sheetIndex, setSheetIndex] = useState(-1);
   const [parentId, setParentId] = useState<string | null>(null);
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -181,6 +187,7 @@ export function MapScreen() {
     if (!focus || !mapRef.current) {
       return;
     }
+    setSelectedReplayId(null);
     setSelectedId(focus.id);
     mapRef.current.animateToRegion({ latitude: focus.latitude, longitude: focus.longitude, latitudeDelta: 0.01, longitudeDelta: 0.01 }, reduceMotion ? 0 : 450);
     setMapFocus(null);
@@ -258,6 +265,8 @@ export function MapScreen() {
     enabled: selectedId !== null,
     queryFn: () => api.report(selectedId ?? ''),
   });
+  const liked = detail.data?.report.myReaction === 'Like';
+  const likeCount = detail.data?.report.reactionCounts.reduce((sum, item) => item.type === 'Like' ? sum + Number(item.count) : sum, 0) ?? 0;
 
   const onRegion = useCallback((next: Region) => {
     setRegion(next);
@@ -479,6 +488,7 @@ export function MapScreen() {
                   }, reduceMotion ? 0 : 350);
                   return;
                 }
+                setSelectedReplayId(null);
                 setSelectedId(item.id);
               }}
             >
@@ -499,25 +509,52 @@ export function MapScreen() {
               tracksViewChanges={livePoints.length <= 8}
               anchor={{ x: 0.5, y: 0.5 }}
               accessibilityLabel="Transmisión en vivo"
-              onPress={() => router.push({ pathname: '/en-vivo/[id]', params: { id: item.id } })}
+              onPress={() => {
+                setSelectedId(null);
+                setSelectedReplayId(null);
+                router.push({ pathname: '/en-vivo/[id]', params: { id: item.id } });
+              }}
             >
-              <LiveMark pulse={livePoints.length <= 8} />
+              <LiveVideoPin />
+            </Marker>
+          ))}
+          {replayPoints.map((item) => (
+            <Marker
+              key={`replay-${item.id}`}
+              coordinate={{ latitude: item.latitude, longitude: item.longitude }}
+              tracksViewChanges={replayPoints.length <= 12}
+              accessibilityLabel="Transmisión"
+              onPress={() => {
+                setSelectedId(null);
+                setSelectedReplayId(item.id);
+              }}
+            >
+              <PointPin fresh={false} reduceMotion={reduceMotion}>
+                <ReplayReportPin />
+              </PointPin>
             </Marker>
           ))}
           </MapView>
         </MapErrorBoundary>
       )}
-      {selectedPoint && sheetIndex < 0 ? (
+      {selectedReplay && sheetIndex < 0 ? (
+        <ReplayMapCard item={selectedReplay} onClose={() => setSelectedReplayId(null)} />
+      ) : null}
+      {selectedPoint && !selectedReplay && sheetIndex < 0 ? (
         <View style={styles.card}>
           <View style={styles.cardHead}>
             <Pressable accessibilityRole="button" accessibilityLabel="Ver detalle del reporte" onPress={() => router.push({ pathname: '/reporte/[id]', params: { id: selectedPoint.id } })} style={styles.cardBody}>
-              <CategoryMark code={selectedPoint.categoryCode} remotePath={categories.find((category) => category.code === selectedPoint.categoryCode)?.buttonIconUrl ?? null} kind="button" style={styles.icon} />
-              <Text style={styles.cardTitle}>{categoryName(categories, selectedPoint.categoryCode)}</Text>
-              <Text style={styles.cardMeta}>{relativeTime(selectedPoint.createdAt ?? '')}{formatDistance(selectedPoint.distanceMeters) ? ` · ${formatDistance(selectedPoint.distanceMeters)}` : ''}</Text>
+              <Text style={styles.cardTitle} numberOfLines={2}>{categoryName(categories, selectedPoint.categoryCode)}</Text>
+              <View style={styles.timeRow}>
+                <SymbolView name={clockIcon} tintColor={theme.colors.textSecondary} size={12} />
+                <Text style={styles.cardMeta} numberOfLines={1}>{relativeTime(selectedPoint.createdAt ?? '')}</Text>
+                {formatDistance(selectedPoint.distanceMeters) ? <Text style={styles.cardMeta} numberOfLines={1}>{`· ${formatDistance(selectedPoint.distanceMeters)}`}</Text> : null}
+              </View>
+              {detail.data?.report.description ? <Text style={styles.cardText} numberOfLines={3}>{detail.data.report.description}</Text> : null}
               <AuthorLine author={selectedPoint.author} />
             </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={() => setSelectedId(null)} style={styles.close}>
-              <SymbolView name={closeIcon} tintColor={theme.colors.warning} size={18} />
+              <SymbolView name={closeIcon} tintColor={theme.colors.textSecondary} size={16} />
             </Pressable>
           </View>
           <MediaThumbs media={detail.data?.media ?? []} fallbackUrl={selectedPoint.previewUrl} onOpen={setPhoto} />
@@ -525,34 +562,41 @@ export function MapScreen() {
             <VoteButton label="Sigue ahí" selected={detail.data?.myConfirmation === 'StillThere'} onPress={() => void vote('StillThere')} />
             <VoteButton label="Ya no está" selected={detail.data?.myConfirmation === 'GoneNow'} onPress={() => void vote('GoneNow')} />
           </View>
-          {detail.data ? (
-            <ReactionBar
-              counts={detail.data.report.reactionCounts.map((item) => ({ type: item.type, count: Number(item.count) }))}
-              mine={detail.data.report.myReaction}
-              onToggle={(type) => void reactToReport(selectedPoint.id, type)}
-            />
-          ) : null}
-          <View style={styles.iconActions}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Comentar" onPress={() => router.push({ pathname: '/reporte/[id]', params: { id: selectedPoint.id } })} style={styles.iconAction}>
-              <SymbolView name={commentIcon} tintColor={theme.colors.textPrimary} size={22} />
+          <View style={styles.cardActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={liked ? 'Quitar me gusta' : 'Me gusta'}
+              accessibilityState={{ selected: liked }}
+              onPress={() => void reactToReport(selectedPoint.id, 'Like')}
+              style={styles.cardAction}
+            >
+              <SymbolView name={liked ? likeOnIcon : likeIcon} tintColor={liked ? theme.colors.primary : theme.colors.textSecondary} size={16} />
+              <Text style={[styles.cardActionLabel, liked && styles.cardActionOn]} numberOfLines={1}>{likeCount > 0 ? `Me gusta ${likeCount}` : 'Me gusta'}</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Compartir" onPress={() => void Share.share({ message: `${categoryName(categories, selectedPoint.categoryCode)} en SITU\n${sites.web}/r/${selectedPoint.id}` })} style={styles.iconAction}>
-              <SymbolView name={shareIcon} tintColor={theme.colors.textPrimary} size={22} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Comentar" onPress={() => router.push({ pathname: '/reporte/[id]', params: { id: selectedPoint.id, focus: 'comentarios' } })} style={styles.cardAction}>
+              <SymbolView name={commentIcon} tintColor={theme.colors.textSecondary} size={16} />
+              <Text style={styles.cardActionLabel} numberOfLines={1}>Comentar</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Denunciar" onPress={() => { setDuplicate(null); setComplaint({ type: 'Report', id: selectedPoint.id }); }} style={styles.iconAction}>
-              <SymbolView name={flagIcon} tintColor={theme.colors.textPrimary} size={22} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Compartir" onPress={() => void Share.share({ message: `${categoryName(categories, selectedPoint.categoryCode)} en SITU\n${sites.web}/r/${selectedPoint.id}` })} style={styles.cardAction}>
+              <SymbolView name={shareIcon} tintColor={theme.colors.textSecondary} size={16} />
+              <Text style={styles.cardActionLabel} numberOfLines={1}>Compartir</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Bloquear" onPress={() => void blockContent(queryClient, { anonymous: selectedPoint.isAnonymous, reportId: selectedPoint.id, userId: detail.data?.report.author.userId })} style={styles.iconAction}>
-              <SymbolView name={blockIcon} tintColor={theme.colors.danger} size={22} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Denunciar" onPress={() => { setDuplicate(null); setComplaint({ type: 'Report', id: selectedPoint.id }); }} style={styles.cardAction}>
+              <SymbolView name={flagIcon} tintColor={theme.colors.textSecondary} size={16} />
+              <Text style={styles.cardActionLabel} numberOfLines={1}>Denunciar</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="Bloquear" onPress={() => void blockContent(queryClient, { anonymous: selectedPoint.isAnonymous, reportId: selectedPoint.id, userId: detail.data?.report.author.userId })} style={styles.cardAction}>
+              <SymbolView name={blockIcon} tintColor={theme.colors.textSecondary} size={16} />
+              <Text style={styles.cardActionLabel} numberOfLines={1}>Bloquear</Text>
             </Pressable>
           </View>
           {!selectedPoint.isAnonymous && detail.data?.report.author.userId ? (
             <Pressable accessibilityRole="button" accessibilityLabel="Denunciar usuario" onPress={() => { setDuplicate(null); setComplaint({ type: 'User', id: detail.data?.report.author.userId ?? '' }); }}>
-              <Text style={styles.cardMeta}>Denunciar usuario</Text>
+              <Text style={styles.cardLink} numberOfLines={2}>Denunciar usuario</Text>
             </Pressable>
           ) : null}
           <Pressable accessibilityRole="link" accessibilityLabel="¿Apareces en este chisme?" onPress={() => void Linking.openURL(`${sites.web}/retiro-de-contenido?reporte=${selectedPoint.id}`)}>
-            <Text style={styles.cardMeta}>¿Apareces en este chisme?</Text>
+            <Text style={styles.cardLink} numberOfLines={2}>¿Apareces en este chisme?</Text>
           </Pressable>
         </View>
       ) : null}
@@ -617,6 +661,77 @@ export function MapScreen() {
   );
 }
 
+function ReplayMapCard({ item, onClose }: { item: { id: string; title: string; startedAt: string }; onClose: () => void }) {
+  const router = useRouter();
+  const [liked, setLiked] = useState(false);
+  const [pending, setPending] = useState(false);
+  const title = item.title || 'Transmisión';
+
+  function open() {
+    router.push({ pathname: '/en-vivo/[id]', params: { id: item.id, replay: '1' } });
+  }
+
+  async function like() {
+    if (pending) {
+      return;
+    }
+    const next = !liked;
+    setLiked(next);
+    setPending(true);
+    try {
+      await api.setLiveReaction(item.id, next ? 'Like' : null);
+    } catch (error) {
+      setLiked(!next);
+      notify.error(error);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <View style={styles.card}>
+      <View style={styles.cardHead}>
+        <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={open} style={styles.cardBody}>
+          <Text style={styles.cardTitle} numberOfLines={2}>{title}</Text>
+          <View style={styles.timeRow}>
+            <SymbolView name={clockIcon} tintColor={theme.colors.textSecondary} size={12} />
+            <Text style={styles.cardMeta} numberOfLines={1}>{relativeTime(item.startedAt)}</Text>
+          </View>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={onClose} style={styles.close}>
+          <SymbolView name={closeIcon} tintColor={theme.colors.textSecondary} size={16} />
+        </Pressable>
+      </View>
+      <ReplayPreview id={item.id} title={title} compact onPress={open} />
+      <View style={styles.cardActions}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={liked ? 'Quitar me gusta' : 'Me gusta'}
+          accessibilityState={{ selected: liked }}
+          onPress={() => void like()}
+          style={styles.cardAction}
+        >
+          <SymbolView name={liked ? likeOnIcon : likeIcon} tintColor={liked ? theme.colors.primary : theme.colors.textSecondary} size={16} />
+          <Text style={[styles.cardActionLabel, liked && styles.cardActionOn]} numberOfLines={1}>Me gusta</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Comentar" onPress={open} style={styles.cardAction}>
+          <SymbolView name={commentIcon} tintColor={theme.colors.textSecondary} size={16} />
+          <Text style={styles.cardActionLabel} numberOfLines={1}>Comentar</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Compartir"
+          onPress={() => void Share.share({ message: `${title} en SITU\n${sites.web}` })}
+          style={styles.cardAction}
+        >
+          <SymbolView name={shareIcon} tintColor={theme.colors.textSecondary} size={16} />
+          <Text style={styles.cardActionLabel} numberOfLines={1}>Compartir</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function PointPin({ fresh, reduceMotion, children }: { fresh: boolean; reduceMotion: boolean; children: ReactNode }) {
   const opacity = useRef(new Animated.Value(fresh && !reduceMotion ? 0 : 1)).current;
   useEffect(() => {
@@ -632,7 +747,7 @@ function PointPin({ fresh, reduceMotion, children }: { fresh: boolean; reduceMot
 function VoteButton({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={label} onPress={onPress} style={[styles.vote, selected && styles.voteOn]}>
-      <Text style={styles.voteLabel}>{label}</Text>
+      <Text style={styles.voteLabel} numberOfLines={1}>{label}</Text>
     </Pressable>
   );
 }
@@ -704,9 +819,9 @@ function AuthorLine({ author }: { author: AuthorPresentation }) {
   return (
     <View style={styles.authorRow}>
       {author.anonymous ? <Image source={avatar} style={styles.avatar} /> : null}
-      <View>
-        <Text style={styles.cardAuthor}>{author.name}</Text>
-        {author.memberSince ? <Text style={styles.cardMeta}>{author.memberSince}</Text> : null}
+      <View style={styles.authorCopy}>
+        <Text style={styles.cardAuthor} numberOfLines={1}>{author.name}</Text>
+        {author.memberSince ? <Text style={styles.cardMeta} numberOfLines={1}>{author.memberSince}</Text> : null}
       </View>
     </View>
   );
@@ -739,14 +854,22 @@ const styles = StyleSheet.create({
   mine: { marginTop: -6, textAlign: 'center', color: theme.colors.primary, fontFamily: theme.fontFamily.sansBold, fontSize: 10 },
   cluster: { width: 44, height: 44, borderRadius: 22, backgroundColor: theme.colors.primary, alignItems: 'center', justifyContent: 'center' },
   clusterText: { color: theme.colors.textOnPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 14 },
-  card: { position: 'absolute', left: 16, right: 88, bottom: 168, gap: 8, padding: 12, borderRadius: 20, backgroundColor: theme.colors.surfaceElevated, zIndex: 3 },
+  card: { position: 'absolute', left: 12, right: 12, bottom: 168, gap: 8, padding: 12, borderRadius: 16, backgroundColor: theme.colors.surfaceElevated, zIndex: 3, overflow: 'hidden' },
   cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  cardBody: { flex: 1, gap: 4 },
+  cardBody: { flex: 1, minWidth: 0, gap: 4 },
   close: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' },
-  cardTitle: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 16 },
-  cardMeta: { color: theme.colors.textSecondary, fontFamily: theme.fontFamily.sans, fontSize: 13 },
-  cardAuthor: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sans, fontSize: 14 },
+  cardTitle: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 17, lineHeight: 22 },
+  cardText: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sans, fontSize: 15, lineHeight: 21 },
+  cardMeta: { flexShrink: 1, color: theme.colors.textSecondary, fontFamily: theme.fontFamily.sans, fontSize: 13, lineHeight: 18 },
+  timeRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 4 },
+  cardAuthor: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sans, fontSize: 14, lineHeight: 18 },
+  cardLink: { color: theme.colors.textSecondary, fontFamily: theme.fontFamily.sans, fontSize: 13, lineHeight: 18 },
+  cardActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border, marginHorizontal: -4 },
+  cardAction: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 40, paddingHorizontal: 8 },
+  cardActionLabel: { flexShrink: 1, color: theme.colors.textSecondary, fontFamily: theme.fontFamily.sans, fontSize: 13 },
+  cardActionOn: { color: theme.colors.primary },
   authorRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  authorCopy: { flex: 1, minWidth: 0 },
   avatar: { width: 28, height: 28 },
   preview: { height: 92, borderRadius: 12, backgroundColor: theme.colors.skeleton },
   thumbs: { gap: 8 },
@@ -756,10 +879,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', gap: 8 },
   vote: { flex: 1, minHeight: 44, borderRadius: theme.radius.button, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface },
   voteOn: { backgroundColor: theme.colors.primary },
-  voteLabel: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 13 },
-  iconActions: { flexDirection: 'row', gap: 8 },
-  iconAction: { flex: 1, minHeight: 44, borderRadius: theme.radius.button, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface },
-  iconSoon: { opacity: 0.45 },
+  voteLabel: { flexShrink: 1, color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 13 },
   locate: { position: 'absolute', left: 16, bottom: 108, width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surfaceElevated, zIndex: 3 },
   locateDot: { width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: theme.colors.primary },
   fab: { position: 'absolute', right: 16, bottom: 100, width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surfaceElevated, borderWidth: 2, borderColor: theme.colors.primary, zIndex: 3 },

@@ -728,7 +728,7 @@ export function createServices(http: HttpClient) {
       if (cursor) {
         params.set('cursor', cursor);
       }
-      return http.request<MyReportsResponse>({
+      return http.request<ReportFeedPage>({
         url: `/api/v1/reports/feed?${params.toString()}`,
         requiresAuth: true,
       });
@@ -1044,6 +1044,22 @@ export type LivePublish = {
 export type LiveWatch = {
   url: string;
   expiresAt: string;
+  replay?: boolean;
+};
+
+export type WallReplay = {
+  id: string;
+  title: string;
+  endedAt: string;
+  commentCount: number;
+  likeCount: number;
+  myReaction: string | null;
+};
+
+export type ReportFeedPage = {
+  reports: MyReportsResponse['reports'];
+  nextCursor: string | null;
+  replays?: WallReplay[];
 };
 
 export type LiveRoom = {

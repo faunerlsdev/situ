@@ -4,16 +4,29 @@ using Situ.Application.Common.Abstractions;
 using Situ.Application.Common.Results;
 using Situ.Application.Features.Interaction;
 using Situ.Application.Features.Reports.ListMyReports;
+using Situ.Application.Features.Live;
 using Situ.Domain.Common;
 using Situ.Domain.Guardianship;
 using Situ.Domain.Identity;
+using Situ.Domain.Live;
 using Situ.Domain.Reports;
 
 namespace Situ.Application.Features.Reports.ListReportFeed;
 
 public sealed record ListReportFeedRequest(Guid UserId, string? Cursor, int Limit = 20);
 
-public sealed record ListReportFeedResponse(IReadOnlyList<ReportCardView> Reports, string? NextCursor);
+public sealed record WallReplayCard(
+    string Id,
+    string Title,
+    DateTimeOffset EndedAt,
+    int CommentCount,
+    int LikeCount,
+    string? MyReaction);
+
+public sealed record ListReportFeedResponse(
+    IReadOnlyList<ReportCardView> Reports,
+    string? NextCursor,
+    IReadOnlyList<WallReplayCard> Replays);
 
 public sealed class ListReportFeedValidator : AbstractValidator<ListReportFeedRequest>
 {
@@ -129,6 +142,73 @@ public sealed class ListReportFeedHandler(IApplicationDbContext db, IMediaUrlSig
         var next = extra && page.Count > 0
             ? ReportCursor.Encode(page[^1].CreatedAt, page[^1].Id)
             : null;
-        return Result<ListReportFeedResponse>.Success(new ListReportFeedResponse(cards, next));
+        var replays = string.IsNullOrEmpty(request.Cursor)
+            ? await ReplaysAsync(db, request.UserId, now, cancellationToken)
+            : [];
+        return Result<ListReportFeedResponse>.Success(new ListReportFeedResponse(cards, next, replays));
+    }
+
+    private static async Task<IReadOnlyList<WallReplayCard>> ReplaysAsync(
+        IApplicationDbContext db,
+        Guid userId,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var viewer = await db.Users.FirstOrDefaultAsync(item => item.Id == userId, cancellationToken);
+        if (viewer is null)
+        {
+            return [];
+        }
+
+        var stored = await db.LiveStreams
+            .Where(item => (item.Status == LiveStreamStatus.Ended || item.Status == LiveStreamStatus.Cut)
+                && item.RecordingKey != null
+                && item.RecordingExpiresAt > now
+                && !item.HiddenByStaff)
+            .OrderByDescending(item => item.EndedAt)
+            .Take(30)
+            .ToListAsync(cancellationToken);
+        if (stored.Count == 0)
+        {
+            return [];
+        }
+
+        var settings = await LiveRules.SettingsAsync(db, cancellationToken);
+        var visible = new List<LiveStream>();
+        foreach (var stream in stored)
+        {
+            if (await ListLiveHandler.VisibleAsync(db, viewer, stream, settings, now, cancellationToken, liveOnly: false))
+            {
+                visible.Add(stream);
+            }
+        }
+
+        if (visible.Count == 0)
+        {
+            return [];
+        }
+
+        var ids = visible.Select(item => item.Id).ToArray();
+        var comments = await db.Comments
+            .Where(item => item.TargetType == ContentTargetType.LiveStream
+                && ids.Contains(item.TargetId)
+                && item.ParentCommentId == null
+                && item.Status == CommentStatus.Visible)
+            .GroupBy(item => item.TargetId)
+            .Select(group => new { group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        var reactions = await ReactionViews.ForAsync(db, ContentTargetType.LiveStream, ids, userId, cancellationToken);
+        return visible.Select(stream =>
+        {
+            var bundle = reactions.GetValueOrDefault(stream.Id);
+            var likes = (bundle.Counts ?? []).Where(item => item.Type == ReactionType.Like.ToString()).Sum(item => item.Count);
+            return new WallReplayCard(
+                stream.PublicPath ?? string.Empty,
+                stream.Title,
+                stream.EndedAt ?? stream.StartedAt,
+                comments.FirstOrDefault(item => item.Key == stream.Id)?.Count ?? 0,
+                likes,
+                bundle.Mine);
+        }).ToList();
     }
 }

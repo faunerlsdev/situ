@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev:api": "dotnet watch --project apps/backend/src/Situ.Api",
+    "dev:dashboard": "pnpm --filter @situ/admin dev",
+    "dev:ios": "pnpm --filter @situ/mobile exec expo run:ios --device",
     "dev:web": "pnpm --filter @situ/web dev",
     "dev:landing": "pnpm --filter @situ/landing dev",
     "dev:admin": "pnpm --filter @situ/admin dev",

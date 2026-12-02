@@ -244,7 +244,7 @@ internal static class LiveRoom
             return Result<LiveStream>.Failure(LiveRules.NotFound());
         }
 
-        if (writing && stream.Status != LiveStreamStatus.Live)
+        if (writing && stream.Status != LiveStreamStatus.Live && !stream.RecordingIsAvailable(now))
         {
             return Result<LiveStream>.Failure(Error.Conflict("live.not_live", "Esta transmisión ya no admite comentarios."));
         }

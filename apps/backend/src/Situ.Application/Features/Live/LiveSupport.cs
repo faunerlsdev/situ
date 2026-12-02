@@ -19,6 +19,7 @@ public sealed class LiveStreamOptions
     public const int PublishKeySeconds = 120;
     public const int HlsTokenSeconds = 120;
     public const int HlsTokenMaxSeconds = 180;
+    public const int ReplayTokenSeconds = 6 * 60 * 60;
 
     public string Domain { get; set; } = "somossitu.com";
 
@@ -76,7 +77,7 @@ public static class LiveTokens
     /// Why an HLS token cannot be used. Null means the signature matches this path and the clock.
     /// A well-formed token that does not match the path is a path mismatch: the MAC is bound to the id.
     /// </summary>
-    public static string? HlsRefusal(string secret, string? path, string? token, DateTimeOffset now)
+    public static string? HlsRefusal(string secret, string? path, string? token, DateTimeOffset now, int maxAgeSeconds = LiveStreamOptions.HlsTokenMaxSeconds)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -103,7 +104,7 @@ public static class LiveTokens
         }
 
         var nowSeconds = now.ToUnixTimeSeconds();
-        if (expires < nowSeconds || expires - nowSeconds > LiveStreamOptions.HlsTokenMaxSeconds)
+        if (expires < nowSeconds || expires - nowSeconds > maxAgeSeconds)
         {
             return "live.hls_expired";
         }
@@ -127,6 +128,26 @@ public static class LiveTokens
     /// </summary>
     public static string PlaybackUrl(LiveStreamOptions options, string path, string token) =>
         $"https://live.{options.Domain}/hls/{path}/{token}/index.m3u8";
+
+    public static string SignReplay(string secret, string path, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(secret))
+        {
+            throw new InvalidOperationException("HLS token cannot be signed.");
+        }
+
+        var expires = now.ToUnixTimeSeconds() + LiveStreamOptions.ReplayTokenSeconds;
+        return $"{expires}.{Mac(secret, expires, path)}";
+    }
+
+    /// <summary>
+    /// A finished stream is one MP4. The start and duration select the MediaMTX recording.
+    /// </summary>
+    public static string ReplayUrl(LiveStreamOptions options, string path, string token, DateTimeOffset start, int durationSeconds)
+    {
+        var startText = Uri.EscapeDataString(start.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture));
+        return $"https://live.{options.Domain}/replay/{path}/{token}/video.mp4?start={startText}&duration={durationSeconds}";
+    }
 
     public static string? PresentedToken(string? header, string? uri, string? cookie)
     {
@@ -162,7 +183,7 @@ public static class LiveTokens
         }
 
         var path = split[0];
-        const string marker = "/hls/";
+        var marker = path.Contains("/replay/", StringComparison.Ordinal) ? "/replay/" : "/hls/";
         var start = path.IndexOf(marker, StringComparison.Ordinal);
         if (start < 0)
         {
@@ -181,17 +202,21 @@ public static class LiveTokens
     public static string? PathFromUri(string uri)
     {
         var path = uri.Split('?', 2)[0];
-        const string marker = "/hls/";
-        var start = path.IndexOf(marker, StringComparison.Ordinal);
-        if (start < 0)
+        foreach (var marker in new[] { "/hls/", "/replay/" })
         {
-            return null;
+            var start = path.IndexOf(marker, StringComparison.Ordinal);
+            if (start < 0)
+            {
+                continue;
+            }
+
+            var rest = path[(start + marker.Length)..];
+            var slash = rest.IndexOf('/');
+            var name = slash < 0 ? rest : rest[..slash];
+            return name.Length is > 0 and <= 64 ? name : null;
         }
 
-        var rest = path[(start + marker.Length)..];
-        var slash = rest.IndexOf('/');
-        var name = slash < 0 ? rest : rest[..slash];
-        return name.Length is > 0 and <= 64 ? name : null;
+        return null;
     }
 
     private static bool IsTokenShape(string value)
@@ -386,6 +411,16 @@ internal static class LiveRules
     public static Error NotFound() => Error.NotFound("live.not_found", "No encontramos esa transmisión.");
 
     public static Error NotConfigured() => Error.Failure("live.not_configured", "La transmisión en vivo no está configurada.");
+
+    /// <summary>
+    /// Closes an open stream. A stream that actually went on air keeps its recording on the wall.
+    /// </summary>
+    public static void Close(LiveStream stream, DateTimeOffset now, IReadOnlyDictionary<string, string> settings)
+    {
+        var days = Math.Clamp(ReportSettings.Int(settings, SystemSettingKeys.LiveRecordingRetentionDays, 30), 1, 365);
+        var recording = stream.Status == LiveStreamStatus.Live ? stream.PublicPath : null;
+        stream.End(recording, now, TimeSpan.FromDays(days));
+    }
 
     public static Error FromDomain(DomainException exception) => exception.Code switch
     {

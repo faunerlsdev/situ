@@ -48,6 +48,11 @@ public class LiveFlowTests
         Assert.Equal("live.hls_path_mismatch", LiveTokens.HlsRefusal(Hls, null, token, Now));
         Assert.Throws<InvalidOperationException>(() => LiveTokens.SignHls(Hls, path, Now, 181));
         Assert.Equal("abc123", LiveTokens.PathFromUri("/hls/abc123/index.m3u8?token=1"));
+        var replayToken = LiveTokens.SignReplay(Hls, path, Now);
+        Assert.Null(LiveTokens.HlsRefusal(Hls, path, replayToken, Now.AddHours(1), LiveStreamOptions.ReplayTokenSeconds));
+        Assert.Equal("live.hls_expired", LiveTokens.HlsRefusal(Hls, path, replayToken, Now));
+        Assert.Equal(path, LiveTokens.PathFromUri($"/replay/{path}/{replayToken}/video.mp4?start=2026-01-01T00%3A00%3A00Z&duration=60"));
+        Assert.Equal(replayToken, LiveTokens.TokenFromUri($"/replay/{path}/{replayToken}/video.mp4?duration=60"));
         Assert.Equal(token, LiveTokens.TokenFromUri($"/hls/abc123/index.m3u8?token={token}"));
         Assert.Equal(token, LiveTokens.TokenFromUri($"/hls/abc123/{token}/seg.m4s"));
         Assert.Equal($"https://live.somossitu.com/hls/{path}/{token}/index.m3u8", LiveTokens.PlaybackUrl(new LiveStreamOptions { Domain = "somossitu.com" }, path, token));
@@ -147,6 +152,7 @@ public class LiveFlowTests
         var allowed = await watch.Handle(new WatchLiveRequest(friend.Id, path), CancellationToken.None);
         Assert.True(allowed.IsSuccess);
         Assert.Contains($"/hls/{path}/", allowed.Value!.Url, StringComparison.Ordinal);
+        Assert.False(allowed.Value.Replay);
         Assert.EndsWith("/index.m3u8", allowed.Value.Url, StringComparison.Ordinal);
         Assert.DoesNotContain("?", allowed.Value.Url, StringComparison.Ordinal);
         Assert.Equal("Situero anónimo", (await new GetLiveHandler(db, clock).Handle(new GetLiveRequest(friend.Id, path), CancellationToken.None)).Value!.DisplayName);
@@ -167,6 +173,11 @@ public class LiveFlowTests
         await db.SaveChangesAsync();
         var card = await new GetLiveHandler(db, clock).Handle(new GetLiveRequest(friend.Id, path), CancellationToken.None);
         Assert.Equal("Ended", card.Value!.Status);
+        var replay = await watch.Handle(new WatchLiveRequest(friend.Id, path), CancellationToken.None);
+        Assert.True(replay.IsSuccess);
+        Assert.True(replay.Value!.Replay);
+        Assert.Contains($"/replay/{path}/", replay.Value.Url, StringComparison.Ordinal);
+        Assert.Contains("format=mp4", replay.Value.Url, StringComparison.Ordinal);
         Assert.True((await new GetLiveHandler(db, clock).Handle(new GetLiveRequest(stranger.Id, path), CancellationToken.None)).IsFailure);
         Assert.True((await new GetLiveHandler(db, clock).Handle(new GetLiveRequest(friend.Id, "no-existe"), CancellationToken.None)).IsFailure);
     }

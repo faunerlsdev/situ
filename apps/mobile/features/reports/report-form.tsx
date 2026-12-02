@@ -26,6 +26,7 @@ import { useRouter } from 'expo-router';
 import { File, Paths } from 'expo-file-system';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import MapView, { Marker, PROVIDER_DEFAULT } from 'react-native-maps';
 
 import { ensurePermissions, readOsPermission } from '@/features/permissions/gate';
@@ -257,6 +258,7 @@ export function ReportForm({ categoryId }: { categoryId: string }) {
   const siblings = useMemo(() => categoriesUnder(categories, category?.parentCategoryId ?? null), [categories, category?.parentCategoryId]);
 
   return (
+    <View style={styles.screen}>
     <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={() => void close()}><Text style={styles.link}>Cerrar</Text></Pressable>
       <Text style={styles.title}>{category?.name ?? 'Reporte'}</Text>
@@ -354,23 +356,24 @@ export function ReportForm({ categoryId }: { categoryId: string }) {
           </Pressable>
         </View>
       ) : null}
-      <MediaSheet
-        kind={sheet}
-        onClose={() => setSheet(null)}
-        onChoose={(source) => {
-          const kind = sheet;
-          setSheet(null);
-          if (kind === 'photo') {
-            void addImage(source);
-          } else if (kind === 'video') {
-            void addVideo(source);
-          }
-        }}
-      />
       <Pressable accessibilityRole="button" accessibilityLabel="Publicar reporte" disabled={create.isPending} onPress={() => void submit()} style={styles.send}>
         <Text style={styles.sendLabel}>{create.isPending ? 'Publicando…' : 'Publicar'}</Text>
       </Pressable>
     </ScrollView>
+    <MediaSheet
+      kind={sheet}
+      onClose={() => setSheet(null)}
+      onChoose={(source) => {
+        const kind = sheet;
+        setSheet(null);
+        if (kind === 'photo') {
+          void addImage(source);
+        } else if (kind === 'video') {
+          void addVideo(source);
+        }
+      }}
+    />
+    </View>
   );
 }
 
@@ -436,16 +439,24 @@ async function allowCapture(source: 'camera' | 'library', microphone: boolean): 
 }
 
 function MediaSheet({ kind, onClose, onChoose }: { kind: 'photo' | 'video' | null; onClose: () => void; onChoose: (source: 'camera' | 'library') => void }) {
+  const insets = useSafeAreaInsets();
   return (
-    <Modal visible={kind !== null} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal
+      visible={kind !== null}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      presentationStyle="overFullScreen"
+      onRequestClose={onClose}
+    >
       <View style={styles.sheetBackdrop}>
-        <Pressable accessibilityLabel="Cerrar" style={styles.sheetDismiss} onPress={onClose} />
-        <View style={styles.sheet}>
-          <Text style={styles.hint}>{kind === 'video' ? 'Video' : 'Foto'}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel={kind === 'video' ? 'Grabar video' : 'Tomar foto'} onPress={() => onChoose('camera')} style={styles.secondary}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" style={styles.sheetDismiss} onPress={onClose} />
+        <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+          <Text style={styles.sheetTitle}>{kind === 'video' ? 'Video' : 'Foto'}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={kind === 'video' ? 'Grabar video' : 'Tomar foto'} onPress={() => onChoose('camera')} style={styles.sheetAction}>
             <Text style={styles.secondaryLabel}>Abrir la cámara</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Elegir de la galería" onPress={() => onChoose('library')} style={styles.secondary}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Elegir de la galería" onPress={() => onChoose('library')} style={styles.sheetAction}>
             <Text style={styles.secondaryLabel}>Elegir de la galería</Text>
           </Pressable>
         </View>
@@ -547,6 +558,7 @@ async function clearDraft() {
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1 },
   content: { gap: 10, padding: 12, backgroundColor: theme.colors.bg },
   title: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.display, fontSize: 22, lineHeight: 28 },
   link: { color: theme.colors.primary, fontFamily: theme.fontFamily.sansBold, fontSize: 16, minHeight: 44 },
@@ -570,6 +582,8 @@ const styles = StyleSheet.create({
   sheetBackdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: theme.colors.overlay },
   sheetDismiss: { flex: 1 },
   sheet: { gap: 8, padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16, backgroundColor: theme.colors.surface },
+  sheetTitle: { color: theme.colors.textPrimary, fontFamily: theme.fontFamily.sansBold, fontSize: 16, lineHeight: 22 },
+  sheetAction: { minHeight: 48, borderRadius: theme.radius.button, borderWidth: 1, borderColor: theme.colors.border, alignItems: 'center', justifyContent: 'center' },
   choice: { flex: 1, minHeight: 44, borderRadius: theme.radius.button, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surfaceElevated },
   switchRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
   switchKnob: { width: 44, height: 28, borderRadius: 14, backgroundColor: theme.colors.border },

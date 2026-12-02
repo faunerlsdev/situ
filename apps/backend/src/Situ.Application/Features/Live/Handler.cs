@@ -221,7 +221,8 @@ public sealed class EndLiveHandler(
             await media.KickPathAsync(path, cancellationToken);
         }
 
-        stream.End(stream.RecordingPath, now);
+        var settings = await LiveRules.SettingsAsync(db, cancellationToken);
+        LiveRules.Close(stream, now, settings);
         if (request.Staff)
         {
             Audit.Write(db, request.UserId, "live.end", "LiveStream", stream.Id, null, now);
@@ -266,6 +267,27 @@ public sealed class ListLiveHandler(IApplicationDbContext db, IClock clock)
         foreach (var stream in streams)
         {
             if (await VisibleAsync(db, viewer, stream, settings, now, cancellationToken))
+            {
+                cards.Add(await CardAsync(db, stream, settings, now, cancellationToken));
+            }
+        }
+
+        var recordings = await db.LiveStreams
+            .Where(item => (item.Status == LiveStreamStatus.Ended || item.Status == LiveStreamStatus.Cut)
+                && item.RecordingKey != null
+                && item.RecordingExpiresAt > now
+                && !item.HiddenByStaff)
+            .OrderByDescending(item => item.EndedAt)
+            .Take(40)
+            .ToListAsync(cancellationToken);
+        foreach (var stream in recordings)
+        {
+            if (stream.Location is null || !stream.RecordingIsAvailable(now))
+            {
+                continue;
+            }
+
+            if (await VisibleAsync(db, viewer, stream, settings, now, cancellationToken, liveOnly: false))
             {
                 cards.Add(await CardAsync(db, stream, settings, now, cancellationToken));
             }
@@ -354,7 +376,7 @@ public sealed class GetLiveHandler(IApplicationDbContext db, IClock clock)
 
 public sealed record WatchLiveRequest(Guid UserId, string PublicId);
 
-public sealed record WatchLiveResponse(string Url, DateTimeOffset ExpiresAt);
+public sealed record WatchLiveResponse(string Url, DateTimeOffset ExpiresAt, bool Replay);
 
 public sealed class WatchLiveHandler(
     IApplicationDbContext db,
@@ -372,15 +394,34 @@ public sealed class WatchLiveHandler(
         var now = clock.UtcNow;
         var viewer = await db.Users.FirstOrDefaultAsync(item => item.Id == request.UserId, cancellationToken);
         var stream = await db.LiveStreams.FirstOrDefaultAsync(item => item.PublicPath == request.PublicId, cancellationToken);
-        if (viewer is null || stream is null || stream.PublicPath is null || stream.Status != LiveStreamStatus.Live)
+        if (viewer is null || stream is null || stream.PublicPath is null)
+        {
+            return Result<WatchLiveResponse>.Failure(LiveRules.NotFound());
+        }
+
+        var replay = (stream.Status is LiveStreamStatus.Ended or LiveStreamStatus.Cut)
+            && stream.RecordingIsAvailable(now);
+        if (stream.Status != LiveStreamStatus.Live && !replay)
         {
             return Result<WatchLiveResponse>.Failure(LiveRules.NotFound());
         }
 
         var settings = await LiveRules.SettingsAsync(db, cancellationToken);
-        if (!await ListLiveHandler.VisibleAsync(db, viewer, stream, settings, now, cancellationToken))
+        if (!await ListLiveHandler.VisibleAsync(db, viewer, stream, settings, now, cancellationToken, liveOnly: false))
         {
             return Result<WatchLiveResponse>.Failure(LiveRules.NotFound());
+        }
+
+        if (replay)
+        {
+            var ended = stream.EndedAt ?? now;
+            var start = stream.StartedAt.AddSeconds(-10);
+            var duration = (int)Math.Clamp((ended - start).TotalSeconds + 20, 1, 3 * 60 * 60);
+            var replayToken = LiveTokens.SignReplay(options.Value.HlsSecret, stream.PublicPath, now);
+            return Result<WatchLiveResponse>.Success(new WatchLiveResponse(
+                LiveTokens.ReplayUrl(options.Value, stream.PublicPath, replayToken, start, duration),
+                now.AddSeconds(LiveStreamOptions.ReplayTokenSeconds),
+                true));
         }
 
         var maxViewers = Math.Clamp(ReportSettings.Int(settings, SystemSettingKeys.LiveMaxViewers, 50), 1, 500);
@@ -400,7 +441,8 @@ public sealed class WatchLiveHandler(
         await db.SaveChangesAsync(cancellationToken);
         return Result<WatchLiveResponse>.Success(new WatchLiveResponse(
             LiveTokens.PlaybackUrl(options.Value, stream.PublicPath, token),
-            now.AddSeconds(LiveStreamOptions.HlsTokenSeconds)));
+            now.AddSeconds(LiveStreamOptions.HlsTokenSeconds),
+            false));
     }
 }
 
@@ -421,7 +463,9 @@ public sealed class CheckHlsTokenHandler(IApplicationDbContext db, IClock clock,
         var now = clock.UtcNow;
         var path = string.IsNullOrWhiteSpace(request.OriginalUri) ? null : LiveTokens.PathFromUri(request.OriginalUri);
         var token = LiveTokens.PresentedToken(request.HeaderToken, request.OriginalUri, request.CookieToken);
-        if (LiveTokens.HlsRefusal(options.Value.HlsSecret, path, token, now) is { } refusal)
+        var replay = request.OriginalUri?.Contains("/replay/", StringComparison.Ordinal) == true;
+        var maxAge = replay ? LiveStreamOptions.ReplayTokenSeconds : LiveStreamOptions.HlsTokenMaxSeconds;
+        if (LiveTokens.HlsRefusal(options.Value.HlsSecret, path, token, now, maxAge) is { } refusal)
         {
             return Refuse(false, refusal);
         }
@@ -442,6 +486,16 @@ public sealed class CheckHlsTokenHandler(IApplicationDbContext db, IClock clock,
         {
             stream.MarkLive(now);
             await db.SaveChangesAsync(cancellationToken);
+        }
+
+        if (replay)
+        {
+            if (stream.Status is not (LiveStreamStatus.Ended or LiveStreamStatus.Cut) || !stream.RecordingIsAvailable(now))
+            {
+                return Refuse(true, "live.hls_forbidden");
+            }
+
+            return Result<CheckHlsTokenResponse>.Success(new CheckHlsTokenResponse());
         }
 
         if (stream.Status != LiveStreamStatus.Live)
@@ -537,6 +591,16 @@ public sealed class AuthorizeLiveHandler(IApplicationDbContext db, IClock clock,
             if (stream.Status == LiveStreamStatus.Expired)
             {
                 return Reject("live.limit");
+            }
+
+            if (action == "playback")
+            {
+                if (stream.Status is not (LiveStreamStatus.Ended or LiveStreamStatus.Cut) || !stream.RecordingIsAvailable(clock.UtcNow))
+                {
+                    return Reject("live.invalid_state");
+                }
+
+                return Result.Success();
             }
 
             if (stream.Status == LiveStreamStatus.Waiting && stream.PublishKeyUsedAt is not null && stream.MarkLive(clock.UtcNow))
@@ -636,7 +700,7 @@ public sealed class ReconcileLiveHandler(
             if (stream.Status == LiveStreamStatus.Live && stream.StartedAt.AddMinutes(maxMinutes) <= now)
             {
                 await media.KickPathAsync(path, cancellationToken);
-                stream.End(stream.RecordingPath, now);
+                LiveRules.Close(stream, now, settings);
                 ended++;
                 continue;
             }
@@ -654,7 +718,7 @@ public sealed class ReconcileLiveHandler(
                     continue;
                 }
 
-                stream.End(stream.RecordingPath, now);
+                LiveRules.Close(stream, now, settings);
                 ended++;
                 continue;
             }
@@ -662,9 +726,20 @@ public sealed class ReconcileLiveHandler(
             var keyExpired = stream.PublishKeyExpiresAt is { } expires && now > expires;
             if (stream.Status == LiveStreamStatus.Waiting && keyExpired && !publishing)
             {
-                stream.End(null, now);
+                LiveRules.Close(stream, now, settings);
                 ended++;
             }
+        }
+
+        var due = await db.LiveStreams
+            .Where(item => (item.Status == LiveStreamStatus.Ended || item.Status == LiveStreamStatus.Cut)
+                && item.RecordingExpiresAt != null
+                && item.RecordingExpiresAt <= now)
+            .Take(20)
+            .ToListAsync(cancellationToken);
+        foreach (var recording in due)
+        {
+            recording.ExpireRecordingIfDue(now);
         }
 
         var stale = await db.LiveViewerSessions.Where(item => item.ExpiresAt <= now).ToListAsync(cancellationToken);

@@ -19,8 +19,8 @@ public enum LiveStreamStatus
 /// </summary>
 public sealed class LiveStream : AggregateRoot
 {
-    /// <summary>Saved recordings disappear after this period (configurable in system settings).</summary>
-    public static readonly TimeSpan DefaultRecordingRetention = TimeSpan.FromDays(60);
+    /// <summary>A finished transmission stays on the wall for this long, then the recording is removed.</summary>
+    public static readonly TimeSpan DefaultRecordingRetention = TimeSpan.FromDays(30);
 
     /// <summary>Internal copy kept for moderation/legal purposes after the public copy disappears.</summary>
     public static readonly TimeSpan DefaultInternalCopyRetention = TimeSpan.FromDays(7);
